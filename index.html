@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1d3557">
+<title>Phone Directory</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px system-ui, sans-serif; background: #f3f5f8; color: #1b2430; }
+  header { position: sticky; top: 0; background: #1d3557; color: #fff; padding: 12px; }
+  .wrap { max-width: 700px; margin: auto; }
+  .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  h1 { font-size: 1.15rem; margin: 0; }
+  input[type=search], select { width: 100%; font: inherit; padding: 11px; border: 0; border-radius: 8px; background: #fff; color: #1b2430; }
+  .filters { display: flex; gap: 8px; margin-top: 8px; }
+  button, .call { font: inherit; border: 0; border-radius: 8px; padding: 10px 14px; cursor: pointer; text-decoration: none; }
+  .import { background: #457b9d; color: #fff; }
+  main { padding: 12px; }
+  .card { background: #fff; border-radius: 10px; padding: 12px; margin-bottom: 8px; display: flex; gap: 8px; align-items: center; }
+  .info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .sub { color: #5a6675; font-size: .9rem; margin-top: 2px; }
+  .call { background: #1b7f4b; color: #fff; }
+  .copy, .more { background: #e3e8ee; color: #1b2430; }
+  .more { width: 100%; }
+  .note { color: #5a6675; margin: 4px 2px 12px; }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <div class="top">
+    <h1>Phone Directory</h1>
+    <button class="import" id="importBtn">Import file</button>
+    <input type="file" id="file" hidden>
+  </div>
+  <input type="search" id="q" placeholder="Search place, post or number" aria-label="Search">
+  <div class="filters">
+    <select id="district" aria-label="District"></select>
+    <select id="type" aria-label="Number type">
+      <option value="">All numbers</option>
+      <option>Mobile</option>
+      <option>Landline</option>
+    </select>
+  </div>
+</div></header>
+<main class="wrap">
+  <div class="note" id="status" role="status"></div>
+  <div id="list"></div>
+</main>
+
+<script>
+const XLSX_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+const KEY = 'directory-v1';
+const PAGE = 100;
+
+// Short codes used in the mobile sheet. Add or correct entries here.
+const CODES = {
+  AGA:'Agra', AIH:'Aligarh', ETH:'Etah', FRZ:'Firozabad', HTS:'Hathras',
+  KRN:'Kanshiram Nagar', KANSI:'Kanshiram Nagar', MPI:'Mainpuri', MTA:'Mathura',
+  ALD:'Allahabad', FHR:'Fatehpur', KSI:'Kaushambi', PBH:'Pratapgarh',
+  AZH:'Azamgarh', BLA:'Ballia', MAU:'Mau', BDN:'Budaun', BRY:'Bareilly',
+  PBT:'Pilibhit', SHA:'Shahjahanpur', BSI:'Basti', KBN:'Sant Kabir Nagar',
+  SDR:'Siddharthnagar', BNA:'Banda', CKT:'Chitrakoot', HMR:'Hamirpur',
+  MBA:'Mahoba', BLR:'Balrampur', BRH:'Bahraich', GDA:'Gonda',
+  SVI:'Shravasti', ABN:'Ambedkar Nagar', BBK:'Barabanki',
+  // Different spellings used in the landline sheet
+  BADAUN:'Budaun', BALARAMPUR:'Balrampur'
+};
+// Extra names people may search for
+const ALSO = { 'Allahabad':'prayagraj', 'Faizabad':'ayodhya', 'Kanshiram Nagar':'kasganj' };
+
+const $ = id => document.getElementById(id);
+const norm = s => s.toLowerCase().replace(/\./g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const skeleton = w => w.replace(/[aeiouhyw]/g, '').replace(/(.)\1+/g, '$1');
+let records = [], shown = PAGE;
+
+function districtName(place, sheet) {
+  if (!place) return sheet;
+  const key = place.toUpperCase();
+  if (CODES[key]) return CODES[key];
+  if (key.length <= 3) return key;
+  return place.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase());
+}
+
+function parseWorkbook(wb) {
+  const out = [];
+  for (const sheet of wb.SheetNames) {
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheet], { header: 1, raw: true, defval: '' })
+      .map(r => r.map(c => String(c).replace(/\s+/g, ' ').trim()));
+    const h = rows.findIndex(r => r.some(c => /mobile|phone/i.test(c)));
+    if (h < 0) continue;
+    const col = re => rows[h].findIndex(c => re.test(c));
+    const cPhone = col(/mobile|phone/i), cStd = col(/^std/i),
+          cPlace = col(/dist|office|place/i), cRole = col(/rank|gnation|^post$/i),
+          cPosting = col(/^posting/i);
+
+    for (const r of rows.slice(h + 1)) {
+      const get = i => i < 0 ? '' : (r[i] || '');
+      const role = get(cRole), posting = get(cPosting);
+      const repeats = role && norm(posting).startsWith(norm(role));
+      const title = (repeats ? posting : role + ' ' + posting).trim() || 'Unnamed';
+      let std = get(cStd).replace(/\D/g, '');
+      if (std && std[0] !== '0') std = '0' + std;
+      for (const part of get(cPhone).split(/[,;\/]/)) {
+        const phone = part.replace(/\D/g, '');
+        if (phone.length < 5) continue;
+        out.push({ title, district: districtName(get(cPlace), sheet), code: get(cPlace),
+                   std, phone, type: cStd < 0 ? 'Mobile' : 'Landline' });
+      }
+    }
+  }
+  return out;
+}
+
+function setRecords(list) {
+  records = list.map(r => {
+    const text = norm([r.title, r.district, r.code, ALSO[r.district] || ''].join(' '));
+    const station = /^ps\b/.test(text) ? ' police station' : '';
+    return { ...r, hay: text + station + ' ' + r.phone + ' ' + r.std + r.phone,
+             bones: new Set(text.split(' ').map(skeleton)) };
+  });
+  const names = [...new Set(records.map(r => r.district))].sort();
+  $('district').replaceChildren(new Option('All districts', ''), ...names.map(n => new Option(n, n)));
+  resetAndRender();
+}
+
+function search() {
+  const query = $('q').value.trim().replace(/^\+91[\s-]*/, '');
+  const words = norm(query).split(' ').filter(Boolean);
+  const d = $('district').value, t = $('type').value;
+  const exact = [], similar = [];
+  for (const r of records) {
+    if ((d && r.district !== d) || (t && r.type !== t)) continue;
+    if (words.every(w => r.hay.includes(w))) { exact.push(r); continue; }
+    const close = words.every(w => {
+      if (r.hay.includes(w)) return true;
+      const s = skeleton(w);
+      return !/\d/.test(w) && s.length >= 3 && r.bones.has(s);
+    });
+    if (close) similar.push(r);
+  }
+  return { all: exact.concat(similar), similar: similar.length };
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+}
+
+function card(r) {
+  const number = (r.std ? r.std + '-' : '') + r.phone;
+  const c = el('div', 'card'), info = el('div', 'info');
+  info.append(el('strong', '', r.title),
+              el('div', 'sub', r.district + ' · ' + r.type),
+              el('div', '', number));
+  const copy = el('button', 'copy', 'Copy');
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(number); copy.textContent = 'Copied'; }
+    catch { copy.textContent = 'Failed'; }
+    setTimeout(() => copy.textContent = 'Copy', 1200);
+  };
+  const call = el('a', 'call', 'Call');
+  call.href = 'tel:' + (r.std ? '+91' + r.std.slice(1) + r.phone
+                      : r.phone.length === 10 ? '+91' + r.phone : r.phone);
+  c.append(info, copy, call);
+  return c;
+}
+
+function render() {
+  if (!records.length) {
+    $('status').textContent = 'Tap "Import file" and choose the Excel file to begin.';
+    $('list').replaceChildren();
+    return;
+  }
+  const { all, similar } = search();
+  $('status').textContent = all.length + ' of ' + records.length + ' numbers' +
+    (similar ? ' (' + similar + ' with similar spelling, listed last)' : '');
+  $('list').replaceChildren(...all.slice(0, shown).map(card));
+  if (all.length > shown) {
+    const more = el('button', 'more', 'Show more');
+    more.onclick = () => { shown += PAGE; render(); };
+    $('list').append(more);
+  }
+}
+function resetAndRender() { shown = PAGE; render(); }
+
+function loadLibrary() {
+  if (window.XLSX) return Promise.resolve();
+  return new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = XLSX_URL;
+    s.onload = ok;
+    s.onerror = () => { s.remove(); fail(new Error('Internet is needed for importing.')); };
+    document.head.append(s);
+  });
+}
+
+$('importBtn').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  $('status').textContent = 'Importing…';
+  try {
+    await loadLibrary();
+    const list = parseWorkbook(XLSX.read(await file.arrayBuffer()));
+    if (!list.length) throw new Error('No phone numbers found in that file.');
+    setRecords(list);
+    try { localStorage.setItem(KEY, JSON.stringify(list)); }
+    catch { alert('Imported, but it could not be saved on this device.'); }
+  } catch (err) {
+    render();
+    alert('Import failed: ' + err.message);
+  }
+};
+
+$('q').oninput = $('district').onchange = $('type').onchange = resetAndRender;
+
+let saved = [];
+try { saved = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
+setRecords(saved);
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js');
+}
+</script>
+</body>
+</html>
