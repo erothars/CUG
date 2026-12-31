@@ -421,8 +421,7 @@ function drawMap() {
   }).addTo(map);
   paintMap();
   const missing = Object.keys(groups).filter(n => !drawn.has(n)).sort();
-  $('mapNote').textContent = 'Map: tap a district to list its numbers. Zoom in to see names and main STD codes.' +
-    (missing.length ? ' Not on the map: ' + missing.join(', ') + '.' : '');
+  $('mapNote').textContent = 'Map: tap a district to list its numbers. Zoom in to see names and main STD codes.';
 }
 
 function paintMap() {
