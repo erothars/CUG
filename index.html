@@ -4,36 +4,43 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1d3557">
+<meta name="robots" content="noindex">
 <title>Phone Directory</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font: 16px system-ui, sans-serif; background: #f3f5f8; color: #1b2430; }
-  header { position: sticky; top: 0; background: #1d3557; color: #fff; padding: 12px; }
-  .wrap { max-width: 700px; margin: auto; }
+  header { position: sticky; top: 0; z-index: 1100; background: #1d3557; color: #fff; padding: 12px; }
+  .wrap { max-width: 800px; margin: auto; }
   .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
   h1 { font-size: 1.15rem; margin: 0; }
   input[type=search], select { width: 100%; font: inherit; padding: 11px; border: 0; border-radius: 8px; background: #fff; color: #1b2430; }
   .filters { display: flex; gap: 8px; margin-top: 8px; }
   button, .call { font: inherit; border: 0; border-radius: 8px; padding: 10px 14px; cursor: pointer; text-decoration: none; }
-  .import { background: #457b9d; color: #fff; }
+  .toggle { background: #457b9d; color: #fff; }
   main { padding: 12px; }
+  #map { height: 45vh; min-height: 280px; border-radius: 10px; }
+  .mapbar { display: flex; gap: 8px; margin: 8px 0; }
+  .mapbar button, .copy, .more { background: #dde4ec; color: #1b2430; }
+  .leaflet-tooltip.place { font-size: 12px; padding: 1px 5px; }
+  #map.far .leaflet-tooltip.place { display: none; }
+  #status { scroll-margin-top: 190px; }
   .card { background: #fff; border-radius: 10px; padding: 12px; margin-bottom: 8px; display: flex; gap: 8px; align-items: center; }
   .info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .sub { color: #5a6675; font-size: .9rem; margin-top: 2px; }
   .call { background: #1b7f4b; color: #fff; }
-  .copy, .more { background: #e3e8ee; color: #1b2430; }
   .more { width: 100%; }
-  .note { color: #5a6675; margin: 4px 2px 12px; }
+  .note { color: #5a6675; margin: 6px 2px 12px; font-size: .95rem; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <header><div class="wrap">
   <div class="top">
     <h1>Phone Directory</h1>
-    <button class="import" id="importBtn">Import file</button>
-    <input type="file" id="file" hidden>
+    <button class="toggle" id="mapToggle">Hide map</button>
   </div>
-  <input type="search" id="q" placeholder="Search place, post or number" aria-label="Search">
+  <input type="search" id="q" placeholder="Search place, post, number or STD code" aria-label="Search">
   <div class="filters">
     <select id="district" aria-label="District"></select>
     <select id="type" aria-label="Number type">
@@ -43,17 +50,61 @@
     </select>
   </div>
 </div></header>
+
 <main class="wrap">
-  <div class="note" id="status" role="status"></div>
+  <section id="mapBox">
+    <div id="map"></div>
+    <div class="mapbar">
+      <button id="zoomData">Zoom to districts</button>
+      <button id="zoomIndia">All India</button>
+    </div>
+    <div class="note" id="mapNote"></div>
+  </section>
+  <div class="note" id="status" role="status">Loading…</div>
   <div id="list"></div>
 </main>
 
 <script>
-const XLSX_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
-const KEY = 'directory-v1';
-const PAGE = 100;
+const OWNER = 'erothars', REPO = 'CUG';
+const SITE = 'https://' + OWNER + '.github.io/' + REPO + '/';
+// Leave empty to find spreadsheets automatically, or list names: ['my file.xls']
+const FILES = [];
 
-// Short codes used in the mobile sheet. Add or correct entries here.
+const XLSX_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+const LEAFLET_URL = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+const KEY = 'directory-v2', PAGE = 100;
+
+// Approximate district positions: [latitude, longitude]
+const PLACES = {
+  'Agra':[27.18,78.01], 'Aligarh':[27.88,78.08], 'Allahabad':[25.44,81.85],
+  'Ambedkar Nagar':[26.43,82.54], 'Amethi':[26.21,81.69], 'Amroha':[28.90,78.47],
+  'Auraiya':[26.47,79.51], 'Azamgarh':[26.07,83.18], 'Baghpat':[28.94,77.22],
+  'Bahraich':[27.57,81.60], 'Ballia':[25.76,84.15], 'Balrampur':[27.43,82.18],
+  'Banda':[25.48,80.34], 'Barabanki':[26.93,81.19], 'Bareilly':[28.37,79.43],
+  'Basti':[26.80,82.73], 'Bhadohi':[25.39,82.57], 'Bijnor':[29.37,78.13],
+  'Budaun':[28.04,79.12], 'Bulandshahr':[28.41,77.85], 'Chandauli':[25.26,83.27],
+  'Chitrakoot':[25.21,80.91], 'Deoria':[26.50,83.78], 'Etah':[27.56,78.66],
+  'Etawah':[26.78,79.02], 'Faizabad':[26.77,82.14], 'Farrukhabad':[27.39,79.58],
+  'Fatehgarh':[27.37,79.63], 'Fatehpur':[25.93,80.81], 'Firozabad':[27.15,78.40],
+  'Gautam Budh Nagar':[28.47,77.50], 'Ghaziabad':[28.67,77.44], 'Ghazipur':[25.58,83.58],
+  'Gonda':[27.13,81.97], 'Gorakhpur':[26.76,83.37], 'Hamirpur':[25.95,80.15],
+  'Hapur':[28.73,77.78], 'Hardoi':[27.40,80.13], 'Hathras':[27.60,78.05],
+  'Jalaun':[25.99,79.45], 'Jaunpur':[25.75,82.69], 'Jhansi':[25.45,78.57],
+  'Kannauj':[27.05,79.92], 'Kanpur Dehat':[26.40,79.96], 'Kanpur Nagar':[26.45,80.33],
+  'Kanshiram Nagar':[27.81,78.65], 'Kaushambi':[25.53,81.38], 'Kushinagar':[26.90,83.98],
+  'Lakhimpur Kheri':[27.95,80.78], 'Lalitpur':[24.69,78.41], 'Lucknow':[26.85,80.95],
+  'Maharajganj':[27.13,83.56], 'Mahoba':[25.29,79.87], 'Mainpuri':[27.23,79.03],
+  'Mathura':[27.49,77.67], 'Mau':[25.94,83.56], 'Meerut':[28.98,77.71],
+  'Mirzapur':[25.15,82.57], 'Moradabad':[28.84,78.77], 'Muzaffarnagar':[29.47,77.70],
+  'Pilibhit':[28.63,79.80], 'Pratapgarh':[25.90,81.94], 'Raebareli':[26.23,81.24],
+  'Rampur':[28.80,79.03], 'Saharanpur':[29.97,77.55], 'Sambhal':[28.59,78.57],
+  'Sant Kabir Nagar':[26.78,83.07], 'Shahjahanpur':[27.88,79.91], 'Shamli':[29.45,77.31],
+  'Shravasti':[27.71,81.93], 'Siddharthnagar':[27.30,83.09], 'Sitapur':[27.57,80.68],
+  'Sonbhadra':[24.69,83.07], 'Sultanpur':[26.26,82.07], 'Unnao':[26.55,80.49],
+  'Varanasi':[25.32,82.99]
+};
+
+// Short codes and other names used in the sheets. Add or correct entries here.
 const CODES = {
   AGA:'Agra', AIH:'Aligarh', ETH:'Etah', FRZ:'Firozabad', HTS:'Hathras',
   KRN:'Kanshiram Nagar', KANSI:'Kanshiram Nagar', MPI:'Mainpuri', MTA:'Mathura',
@@ -63,23 +114,37 @@ const CODES = {
   SDR:'Siddharthnagar', BNA:'Banda', CKT:'Chitrakoot', HMR:'Hamirpur',
   MBA:'Mahoba', BLR:'Balrampur', BRH:'Bahraich', GDA:'Gonda',
   SVI:'Shravasti', ABN:'Ambedkar Nagar', BBK:'Barabanki',
-  // Different spellings used in the landline sheet
-  BADAUN:'Budaun', BALARAMPUR:'Balrampur'
+  'KASGANJ':'Kanshiram Nagar', 'PRAYAGRAJ':'Allahabad', 'AYODHYA':'Faizabad',
+  'JYOTIBA PHULE NAGAR':'Amroha', 'J P NAGAR':'Amroha', 'JP NAGAR':'Amroha',
+  'SANT RAVIDAS NAGAR':'Bhadohi', 'KHERI':'Lakhimpur Kheri',
+  'LAKHIMPUR':'Lakhimpur Kheri', 'KANPUR':'Kanpur Nagar',
+  'KANPUR CITY':'Kanpur Nagar', 'RAMABAI NAGAR':'Kanpur Dehat', 'ORAI':'Jalaun'
 };
 // Extra names people may search for
-const ALSO = { 'Allahabad':'prayagraj', 'Faizabad':'ayodhya', 'Kanshiram Nagar':'kasganj' };
+const ALSO = {
+  'Allahabad':'prayagraj', 'Faizabad':'ayodhya', 'Kanshiram Nagar':'kasganj',
+  'Amroha':'jyotiba phule nagar', 'Bhadohi':'sant ravidas nagar',
+  'Gautam Budh Nagar':'noida', 'Fatehgarh':'farrukhabad'
+};
 
 const $ = id => document.getElementById(id);
 const norm = s => s.toLowerCase().replace(/\./g, '').replace(/[^a-z0-9]+/g, ' ').trim();
-const skeleton = w => w.replace(/[aeiouhyw]/g, '').replace(/(.)\1+/g, '$1');
-let records = [], shown = PAGE;
+const skeleton = w => w.replace(/[aeiouhyw\s]/g, '').replace(/(.)\1+/g, '$1');
+const bySkeleton = {};
+for (const name of Object.keys(PLACES)) bySkeleton[skeleton(norm(name))] = name;
 
+let records = [], shown = PAGE, map = null, layer = null, markers = {};
+
+/* ---------- Reading the spreadsheets ---------- */
 function districtName(place, sheet) {
   if (!place) return sheet;
-  const key = place.toUpperCase();
+  const key = place.toUpperCase().replace(/[^A-Z]+/g, ' ').trim();
   if (CODES[key]) return CODES[key];
-  if (key.length <= 3) return key;
-  return place.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase());
+  if (key.length <= 3) return key || place;
+  const title = key.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase());
+  if (PLACES[title]) return title;
+  const s = skeleton(key.toLowerCase());
+  return (s.length >= 3 && bySkeleton[s]) || title;
 }
 
 function parseWorkbook(wb) {
@@ -93,7 +158,6 @@ function parseWorkbook(wb) {
     const cPhone = col(/mobile|phone/i), cStd = col(/^std/i),
           cPlace = col(/dist|office|place/i), cRole = col(/rank|gnation|^post$/i),
           cPosting = col(/^posting/i);
-
     for (const r of rows.slice(h + 1)) {
       const get = i => i < 0 ? '' : (r[i] || '');
       const role = get(cRole), posting = get(cPosting);
@@ -112,7 +176,55 @@ function parseWorkbook(wb) {
   return out;
 }
 
+function loadScript(url) {
+  return new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = url;
+    s.onload = ok;
+    s.onerror = () => { s.remove(); fail(new Error('Could not load ' + url)); };
+    document.head.append(s);
+  });
+}
+
+async function findFiles(savedNames) {
+  if (FILES.length) return FILES;
+  try {
+    const res = await fetch('https://api.github.com/repos/' + OWNER + '/' + REPO + '/contents/');
+    if (!res.ok) throw new Error('GitHub file list unavailable (' + res.status + ')');
+    return (await res.json()).filter(f => f.type === 'file' &&
+      /\.(xlsx?|csv)$/i.test(f.name) && !f.name.startsWith('~$')).map(f => f.name);
+  } catch (err) {
+    if (savedNames && savedNames.length) return savedNames;
+    throw err;
+  }
+}
+
+async function refresh(saved) {
+  const names = await findFiles(saved && saved.names);
+  if (!names.length) throw new Error('No .xls, .xlsx or .csv file in the main folder of the repository');
+  const files = await Promise.all(names.map(async name => {
+    const res = await fetch(SITE + encodeURIComponent(name), { cache: 'no-cache' });
+    if (!res.ok) throw new Error('Could not open ' + name + ' (' + res.status + ')');
+    const data = await res.arrayBuffer();
+    return { data, sig: [name, res.headers.get('last-modified'), data.byteLength].join('|') };
+  }));
+  const sig = files.map(f => f.sig).join('||');
+  if (saved && saved.sig === sig) return;
+
+  if (!window.XLSX) await loadScript(XLSX_URL);
+  const unique = new Map();
+  for (const f of files)
+    for (const r of parseWorkbook(XLSX.read(f.data)))
+      unique.set([r.title, r.district, r.std, r.phone].join('|'), r);
+  const list = [...unique.values()];
+  if (!list.length) throw new Error('No phone numbers found in the spreadsheets');
+  setRecords(list);
+  try { localStorage.setItem(KEY, JSON.stringify({ sig, names, list })); } catch {}
+}
+
+/* ---------- Search and results ---------- */
 function setRecords(list) {
+  const chosen = $('district').value;
   records = list.map(r => {
     const text = norm([r.title, r.district, r.code, ALSO[r.district] || ''].join(' '));
     const station = /^ps\b/.test(text) ? ' police station' : '';
@@ -121,6 +233,8 @@ function setRecords(list) {
   });
   const names = [...new Set(records.map(r => r.district))].sort();
   $('district').replaceChildren(new Option('All districts', ''), ...names.map(n => new Option(n, n)));
+  if (names.includes(chosen)) $('district').value = chosen;
+  drawMarkers();
   resetAndRender();
 }
 
@@ -169,11 +283,7 @@ function card(r) {
 }
 
 function render() {
-  if (!records.length) {
-    $('status').textContent = 'Tap "Import file" and choose the Excel file to begin.';
-    $('list').replaceChildren();
-    return;
-  }
+  if (!records.length) return;
   const { all, similar } = search();
   $('status').textContent = all.length + ' of ' + records.length + ' numbers' +
     (similar ? ' (' + similar + ' with similar spelling, listed last)' : '');
@@ -184,43 +294,103 @@ function render() {
     $('list').append(more);
   }
 }
-function resetAndRender() { shown = PAGE; render(); }
+function resetAndRender() { shown = PAGE; render(); highlight(); }
 
-function loadLibrary() {
-  if (window.XLSX) return Promise.resolve();
-  return new Promise((ok, fail) => {
-    const s = document.createElement('script');
-    s.src = XLSX_URL;
-    s.onload = ok;
-    s.onerror = () => { s.remove(); fail(new Error('Internet is needed for importing.')); };
-    document.head.append(s);
-  });
+/* ---------- Map ---------- */
+function showIndia() { if (map) map.fitBounds([[6.5, 68], [35.7, 97.5]]); }
+function showDistricts() {
+  const points = Object.values(markers).map(m => m.getLatLng());
+  if (map && points.length) map.fitBounds(points, { padding: [20, 20] });
 }
 
-$('importBtn').onclick = () => $('file').click();
-$('file').onchange = async e => {
-  const file = e.target.files[0];
-  e.target.value = '';
-  if (!file) return;
-  $('status').textContent = 'Importing…';
+async function startMap() {
   try {
-    await loadLibrary();
-    const list = parseWorkbook(XLSX.read(await file.arrayBuffer()));
-    if (!list.length) throw new Error('No phone numbers found in that file.');
-    setRecords(list);
-    try { localStorage.setItem(KEY, JSON.stringify(list)); }
-    catch { alert('Imported, but it could not be saved on this device.'); }
-  } catch (err) {
-    render();
-    alert('Import failed: ' + err.message);
+    await loadScript(LEAFLET_URL);
+  } catch {
+    $('map').hidden = true;
+    document.querySelector('.mapbar').hidden = true;
+    $('mapNote').textContent = 'The map needs an internet connection.';
+    return;
   }
+  map = L.map('map');
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 18,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+  }).addTo(map);
+  const labels = () => $('map').classList.toggle('far', map.getZoom() < 8);
+  map.on('zoomend', labels);
+  showIndia();
+  labels();
+  layer = L.layerGroup().addTo(map);
+  drawMarkers();
+  highlight();
+}
+
+function drawMarkers() {
+  if (!map || !records.length) return;
+  layer.clearLayers();
+  markers = {};
+  const groups = {};
+  for (const r of records) {
+    const g = groups[r.district] = groups[r.district] || { count: 0, std: {} };
+    g.count++;
+    if (r.std) g.std[r.std] = (g.std[r.std] || 0) + 1;
+  }
+  const missing = [];
+  for (const [name, g] of Object.entries(groups)) {
+    if (!PLACES[name]) { missing.push(name); continue; }
+    const std = Object.keys(g.std).sort((a, b) => g.std[b] - g.std[a])[0];
+    markers[name] = L.circleMarker(PLACES[name], { radius: 8, weight: 2, fillOpacity: .8 })
+      .bindTooltip(el('span', '', name + (std ? ' · ' + std : '')),
+                   { permanent: true, direction: 'top', offset: [0, -6], className: 'place' })
+      .on('click', () => {
+        $('district').value = name;
+        $('q').value = '';
+        resetAndRender();
+        $('status').scrollIntoView({ behavior: 'smooth' });
+      })
+      .addTo(layer);
+  }
+  $('mapNote').textContent = 'Zoom in to see names and main STD codes. Tap a dot to list its numbers.' +
+    (missing.length ? ' Not on the map: ' + missing.sort().join(', ') + '.' : '');
+}
+
+function highlight() {
+  const chosen = $('district').value;
+  for (const [name, m] of Object.entries(markers)) {
+    const color = name === chosen ? '#d62828' : '#1d5f9e';
+    m.setStyle({ color, fillColor: color });
+  }
+}
+
+/* ---------- Controls and start ---------- */
+$('q').oninput = $('type').onchange = resetAndRender;
+$('district').onchange = () => {
+  resetAndRender();
+  const m = markers[$('district').value];
+  if (m && !$('mapBox').hidden) map.setView(m.getLatLng(), 9);
+};
+$('zoomData').onclick = showDistricts;
+$('zoomIndia').onclick = showIndia;
+$('mapToggle').onclick = () => {
+  const hide = !$('mapBox').hidden;
+  $('mapBox').hidden = hide;
+  $('mapToggle').textContent = hide ? 'Show map' : 'Hide map';
+  if (!hide && map) map.invalidateSize();
 };
 
-$('q').oninput = $('district').onchange = $('type').onchange = resetAndRender;
-
-let saved = [];
-try { saved = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
-setRecords(saved);
+let saved = null;
+try {
+  localStorage.removeItem('directory-v1');
+  saved = JSON.parse(localStorage.getItem(KEY));
+} catch {}
+$('district').replaceChildren(new Option('All districts', ''));
+if (saved && saved.list) setRecords(saved.list);
+startMap();
+refresh(saved).catch(err => {
+  if (!records.length) $('status').textContent = 'Could not load the directory: ' + err.message;
+  else console.warn('Using the saved copy:', err);
+});
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js');
