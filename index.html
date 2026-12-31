@@ -14,23 +14,39 @@
   .wrap { max-width: 800px; margin: auto; }
   .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
   h1 { font-size: 1.15rem; margin: 0; }
-  input[type=search], select { width: 100%; font: inherit; padding: 11px; border: 0; border-radius: 8px; background: #fff; color: #1b2430; }
+  input[type=search], select { width: 100%; min-width: 0; font: inherit; padding: 11px; border: 0; border-radius: 8px; background: #fff; color: #1b2430; }
   .filters { display: flex; gap: 8px; margin-top: 8px; }
   button, .call { font: inherit; border: 0; border-radius: 8px; padding: 10px 14px; cursor: pointer; text-decoration: none; }
   .toggle { background: #457b9d; color: #fff; }
-  main { padding: 12px; }
-  #map { height: 45vh; min-height: 280px; border-radius: 10px; }
-  .mapbar { display: flex; gap: 8px; margin: 8px 0; }
-  .mapbar button, .copy, .more { background: #dde4ec; color: #1b2430; }
-  .leaflet-tooltip.place { font-size: 12px; padding: 1px 5px; }
+
+  /* Map first normally, results first while searching */
+  main { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+  main > section { width: 100%; min-width: 0; }
+  #mapBox { order: 1; }
+  #results { order: 2; }
+  main.searching #results { order: 0; }
+
+  #map { height: 50vh; min-height: 300px; border-radius: 10px; background: #e6edf5; }
+  .leaflet-tooltip.place { font-size: 12px; padding: 0 3px; background: none; border: 0; box-shadow: none; color: #0f2540; font-weight: 600; text-shadow: 0 0 3px #fff, 0 0 3px #fff; }
   #map.far .leaflet-tooltip.place { display: none; }
-  #status { scroll-margin-top: 190px; }
+  .reset { background: #dde4ec; color: #1b2430; margin-top: 8px; }
+
+  .bar { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 10px; margin-bottom: 10px; background: #e3e8ee; }
+  .bar span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .bar.done { background: #d5f0e0; color: #10502f; }
+  .bar.none { background: #fdebc8; color: #6b4300; }
+  .bar button { background: #fff; color: #1b2430; padding: 6px 12px; }
+  .bar.flash { animation: flash .9s ease-out; }
+  @keyframes flash { 0% { box-shadow: 0 0 0 5px #1b7f4b; } 100% { box-shadow: 0 0 0 0 transparent; } }
+  @media (prefers-reduced-motion: reduce) { .bar.flash { animation: none; } }
+
   .card { background: #fff; border-radius: 10px; padding: 12px; margin-bottom: 8px; display: flex; gap: 8px; align-items: center; }
   .info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .sub { color: #5a6675; font-size: .9rem; margin-top: 2px; }
   .call { background: #1b7f4b; color: #fff; }
+  .copy, .more { background: #dde4ec; color: #1b2430; }
   .more { width: 100%; }
-  .note { color: #5a6675; margin: 6px 2px 12px; font-size: .95rem; }
+  footer { color: #5a6675; font-size: .85rem; padding: 4px 14px 24px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -40,9 +56,11 @@
     <h1>Phone Directory</h1>
     <button class="toggle" id="mapToggle">Hide map</button>
   </div>
-  <input type="search" id="q" placeholder="Search place, post, number or STD code" aria-label="Search">
+  <input type="search" id="q" enterkeyhint="search" placeholder="Search place, post, number or STD code" aria-label="Search">
   <div class="filters">
-    <select id="district" aria-label="District"></select>
+    <select id="unit" aria-label="Rank or unit">
+      <option value="">All ranks / units</option>
+    </select>
     <select id="type" aria-label="Number type">
       <option value="">All numbers</option>
       <option>Mobile</option>
@@ -51,18 +69,20 @@
   </div>
 </div></header>
 
-<main class="wrap">
+<main class="wrap" id="main">
+  <section id="results">
+    <div class="bar" id="bar">
+      <span id="status" role="status">Loading…</span>
+      <button id="clear" hidden>Clear</button>
+    </div>
+    <div id="list"></div>
+  </section>
   <section id="mapBox">
     <div id="map"></div>
-    <div class="mapbar">
-      <button id="zoomData">Zoom to districts</button>
-      <button id="zoomIndia">All India</button>
-    </div>
-    <div class="note" id="mapNote"></div>
+    <button class="reset" id="resetMap">Show whole state</button>
   </section>
-  <div class="note" id="status" role="status">Loading…</div>
-  <div id="list"></div>
 </main>
+<footer class="wrap" id="mapNote"></footer>
 
 <script>
 const OWNER = 'erothars', REPO = 'CUG';
@@ -72,39 +92,25 @@ const FILES = [];
 
 const XLSX_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
 const LEAFLET_URL = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
-const KEY = 'directory-v2', PAGE = 100;
+const UP_MAP_URL = 'https://cdn.jsdelivr.net/gh/udit-001/india-maps-data@main/geojson/states/uttar-pradesh.geojson';
+const KEY = 'directory-v4', PAGE = 20;
 
-// Approximate district positions: [latitude, longitude]
-const PLACES = {
-  'Agra':[27.18,78.01], 'Aligarh':[27.88,78.08], 'Allahabad':[25.44,81.85],
-  'Ambedkar Nagar':[26.43,82.54], 'Amethi':[26.21,81.69], 'Amroha':[28.90,78.47],
-  'Auraiya':[26.47,79.51], 'Azamgarh':[26.07,83.18], 'Baghpat':[28.94,77.22],
-  'Bahraich':[27.57,81.60], 'Ballia':[25.76,84.15], 'Balrampur':[27.43,82.18],
-  'Banda':[25.48,80.34], 'Barabanki':[26.93,81.19], 'Bareilly':[28.37,79.43],
-  'Basti':[26.80,82.73], 'Bhadohi':[25.39,82.57], 'Bijnor':[29.37,78.13],
-  'Budaun':[28.04,79.12], 'Bulandshahr':[28.41,77.85], 'Chandauli':[25.26,83.27],
-  'Chitrakoot':[25.21,80.91], 'Deoria':[26.50,83.78], 'Etah':[27.56,78.66],
-  'Etawah':[26.78,79.02], 'Faizabad':[26.77,82.14], 'Farrukhabad':[27.39,79.58],
-  'Fatehgarh':[27.37,79.63], 'Fatehpur':[25.93,80.81], 'Firozabad':[27.15,78.40],
-  'Gautam Budh Nagar':[28.47,77.50], 'Ghaziabad':[28.67,77.44], 'Ghazipur':[25.58,83.58],
-  'Gonda':[27.13,81.97], 'Gorakhpur':[26.76,83.37], 'Hamirpur':[25.95,80.15],
-  'Hapur':[28.73,77.78], 'Hardoi':[27.40,80.13], 'Hathras':[27.60,78.05],
-  'Jalaun':[25.99,79.45], 'Jaunpur':[25.75,82.69], 'Jhansi':[25.45,78.57],
-  'Kannauj':[27.05,79.92], 'Kanpur Dehat':[26.40,79.96], 'Kanpur Nagar':[26.45,80.33],
-  'Kanshiram Nagar':[27.81,78.65], 'Kaushambi':[25.53,81.38], 'Kushinagar':[26.90,83.98],
-  'Lakhimpur Kheri':[27.95,80.78], 'Lalitpur':[24.69,78.41], 'Lucknow':[26.85,80.95],
-  'Maharajganj':[27.13,83.56], 'Mahoba':[25.29,79.87], 'Mainpuri':[27.23,79.03],
-  'Mathura':[27.49,77.67], 'Mau':[25.94,83.56], 'Meerut':[28.98,77.71],
-  'Mirzapur':[25.15,82.57], 'Moradabad':[28.84,78.77], 'Muzaffarnagar':[29.47,77.70],
-  'Pilibhit':[28.63,79.80], 'Pratapgarh':[25.90,81.94], 'Raebareli':[26.23,81.24],
-  'Rampur':[28.80,79.03], 'Saharanpur':[29.97,77.55], 'Sambhal':[28.59,78.57],
-  'Sant Kabir Nagar':[26.78,83.07], 'Shahjahanpur':[27.88,79.91], 'Shamli':[29.45,77.31],
-  'Shravasti':[27.71,81.93], 'Siddharthnagar':[27.30,83.09], 'Sitapur':[27.57,80.68],
-  'Sonbhadra':[24.69,83.07], 'Sultanpur':[26.26,82.07], 'Unnao':[26.55,80.49],
-  'Varanasi':[25.32,82.99]
-};
+const DISTRICTS = [
+  'Agra', 'Aligarh', 'Allahabad', 'Ambedkar Nagar', 'Amethi', 'Amroha', 'Auraiya',
+  'Azamgarh', 'Baghpat', 'Bahraich', 'Ballia', 'Balrampur', 'Banda', 'Barabanki',
+  'Bareilly', 'Basti', 'Bhadohi', 'Bijnor', 'Budaun', 'Bulandshahr', 'Chandauli',
+  'Chitrakoot', 'Deoria', 'Etah', 'Etawah', 'Faizabad', 'Farrukhabad', 'Fatehpur',
+  'Firozabad', 'Gautam Budh Nagar', 'Ghaziabad', 'Ghazipur', 'Gonda', 'Gorakhpur',
+  'Hamirpur', 'Hapur', 'Hardoi', 'Hathras', 'Jalaun', 'Jaunpur', 'Jhansi', 'Kannauj',
+  'Kanpur Dehat', 'Kanpur Nagar', 'Kanshiram Nagar', 'Kaushambi', 'Kushinagar',
+  'Lakhimpur Kheri', 'Lalitpur', 'Lucknow', 'Maharajganj', 'Mahoba', 'Mainpuri',
+  'Mathura', 'Mau', 'Meerut', 'Mirzapur', 'Moradabad', 'Muzaffarnagar', 'Pilibhit',
+  'Pratapgarh', 'Raebareli', 'Rampur', 'Saharanpur', 'Sambhal', 'Sant Kabir Nagar',
+  'Shahjahanpur', 'Shamli', 'Shravasti', 'Siddharthnagar', 'Sitapur', 'Sonbhadra',
+  'Sultanpur', 'Unnao', 'Varanasi'
+];
 
-// Short codes and other names used in the sheets. Add or correct entries here.
+// Short codes and other names. Add or correct entries here.
 const CODES = {
   AGA:'Agra', AIH:'Aligarh', ETH:'Etah', FRZ:'Firozabad', HTS:'Hathras',
   KRN:'Kanshiram Nagar', KANSI:'Kanshiram Nagar', MPI:'Mainpuri', MTA:'Mathura',
@@ -115,25 +121,44 @@ const CODES = {
   MBA:'Mahoba', BLR:'Balrampur', BRH:'Bahraich', GDA:'Gonda',
   SVI:'Shravasti', ABN:'Ambedkar Nagar', BBK:'Barabanki',
   'KASGANJ':'Kanshiram Nagar', 'PRAYAGRAJ':'Allahabad', 'AYODHYA':'Faizabad',
+  'FATEHGARH':'Farrukhabad', 'SHRAWASTI':'Shravasti',
   'JYOTIBA PHULE NAGAR':'Amroha', 'J P NAGAR':'Amroha', 'JP NAGAR':'Amroha',
-  'SANT RAVIDAS NAGAR':'Bhadohi', 'KHERI':'Lakhimpur Kheri',
-  'LAKHIMPUR':'Lakhimpur Kheri', 'KANPUR':'Kanpur Nagar',
-  'KANPUR CITY':'Kanpur Nagar', 'RAMABAI NAGAR':'Kanpur Dehat', 'ORAI':'Jalaun'
+  'SANT RAVIDAS NAGAR':'Bhadohi', 'SANT RAVIDAS NAGAR BHADOHI':'Bhadohi',
+  'KHERI':'Lakhimpur Kheri', 'LAKHIMPUR':'Lakhimpur Kheri',
+  'KANPUR':'Kanpur Nagar', 'KANPUR CITY':'Kanpur Nagar',
+  'RAMABAI NAGAR':'Kanpur Dehat', 'ORAI':'Jalaun', 'MAHAMAYA NAGAR':'Hathras'
 };
 // Extra names people may search for
 const ALSO = {
   'Allahabad':'prayagraj', 'Faizabad':'ayodhya', 'Kanshiram Nagar':'kasganj',
   'Amroha':'jyotiba phule nagar', 'Bhadohi':'sant ravidas nagar',
-  'Gautam Budh Nagar':'noida', 'Fatehgarh':'farrukhabad'
+  'Gautam Budh Nagar':'noida', 'Farrukhabad':'fatehgarh'
 };
+
+// Rank / unit groups. The first matching rule wins.
+const UNITS = [
+  [/secretary/, 'Home Department'],
+  [/control|ctrl|kantrol|\b[dc]cr\b|\bdcrb\b|^dc$/, 'Control Room'],
+  [/\bfax\b|teleprinter|tely/, 'Fax / Teleprinter'],
+  [/\bliu\b|intell?igence/, 'Intelligence (LIU)'],
+  [/\bfire\b|^fso?\b|\bcfo\b/, 'Fire Service'],
+  [/\bri\b|pol[ie]ce ?lines?/, 'RI / Police Line'],
+  [/^(addl|adll|adl|add|additional)/, 'Addl. SP'],
+  [/^asp\b/, 'ASP'],
+  [/^(ips |pps )?(ssp|sp|spra|supdt)\b/, 'SSP / SP'],
+  [/^(co|cocity|c0|cp|dsp|dy ?sp|dy supdt|circle officer|pps)\b/, 'DSP / CO'],
+  [/^(ps|op|sho|so|si|ins|insp|inspr|inspector|inspcetar|kot|police station)\b|thana|kotwali/, 'Police Station'],
+  [/^ti\b/, 'Traffic Inspector (TI)']
+];
 
 const $ = id => document.getElementById(id);
 const norm = s => s.toLowerCase().replace(/\./g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 const skeleton = w => w.replace(/[aeiouhyw\s]/g, '').replace(/(.)\1+/g, '$1');
 const bySkeleton = {};
-for (const name of Object.keys(PLACES)) bySkeleton[skeleton(norm(name))] = name;
+for (const name of DISTRICTS) bySkeleton[skeleton(norm(name))] = name;
 
-let records = [], shown = PAGE, map = null, layer = null, markers = {};
+let records = [], shown = PAGE, timer = 0, district = '';
+let map = null, layer = null, shapes = null, home = null;
 
 /* ---------- Reading the spreadsheets ---------- */
 function districtName(place, sheet) {
@@ -142,9 +167,17 @@ function districtName(place, sheet) {
   if (CODES[key]) return CODES[key];
   if (key.length <= 3) return key || place;
   const title = key.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase());
-  if (PLACES[title]) return title;
+  if (DISTRICTS.includes(title)) return title;
   const s = skeleton(key.toLowerCase());
   return (s.length >= 3 && bySkeleton[s]) || title;
+}
+
+function unitName(role, isRankColumn) {
+  const text = role.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    .replace(/\b([a-z]) (?=[a-z]\b)/g, '$1');   // "p s bela" becomes "ps bela"
+  const rule = UNITS.find(([pattern]) => pattern.test(text));
+  if (rule) return rule[1];
+  return (isRankColumn && role) || 'Other';
 }
 
 function parseWorkbook(wb) {
@@ -157,7 +190,7 @@ function parseWorkbook(wb) {
     const col = re => rows[h].findIndex(c => re.test(c));
     const cPhone = col(/mobile|phone/i), cStd = col(/^std/i),
           cPlace = col(/dist|office|place/i), cRole = col(/rank|gnation|^post$/i),
-          cPosting = col(/^posting/i);
+          cPosting = col(/^posting/i), hasRank = col(/rank/i) >= 0;
     for (const r of rows.slice(h + 1)) {
       const get = i => i < 0 ? '' : (r[i] || '');
       const role = get(cRole), posting = get(cPosting);
@@ -169,7 +202,8 @@ function parseWorkbook(wb) {
         const phone = part.replace(/\D/g, '');
         if (phone.length < 5) continue;
         out.push({ title, district: districtName(get(cPlace), sheet), code: get(cPlace),
-                   std, phone, type: cStd < 0 ? 'Mobile' : 'Landline' });
+                   unit: unitName(role, hasRank), std, phone,
+                   type: cStd < 0 ? 'Mobile' : 'Landline' });
       }
     }
   }
@@ -224,27 +258,27 @@ async function refresh(saved) {
 
 /* ---------- Search and results ---------- */
 function setRecords(list) {
-  const chosen = $('district').value;
+  const chosen = $('unit').value;
   records = list.map(r => {
     const text = norm([r.title, r.district, r.code, ALSO[r.district] || ''].join(' '));
-    const station = /^ps\b/.test(text) ? ' police station' : '';
-    return { ...r, hay: text + station + ' ' + r.phone + ' ' + r.std + r.phone,
+    return { ...r, hay: text + ' ' + norm(r.unit) + ' ' + r.phone + ' ' + r.std + r.phone,
              bones: new Set(text.split(' ').map(skeleton)) };
   });
-  const names = [...new Set(records.map(r => r.district))].sort();
-  $('district').replaceChildren(new Option('All districts', ''), ...names.map(n => new Option(n, n)));
-  if (names.includes(chosen)) $('district').value = chosen;
-  drawMarkers();
-  resetAndRender();
+  const units = [...new Set(records.map(r => r.unit))]
+    .sort((a, b) => (a === 'Other') - (b === 'Other') || a.localeCompare(b));
+  $('unit').replaceChildren(new Option('All ranks / units', ''), ...units.map(u => new Option(u, u)));
+  if (units.includes(chosen)) $('unit').value = chosen;
+  drawMap();
+  render();
 }
 
 function search() {
   const query = $('q').value.trim().replace(/^\+91[\s-]*/, '');
   const words = norm(query).split(' ').filter(Boolean);
-  const d = $('district').value, t = $('type').value;
+  const u = $('unit').value, t = $('type').value;
   const exact = [], similar = [];
   for (const r of records) {
-    if ((d && r.district !== d) || (t && r.type !== t)) continue;
+    if ((district && r.district !== district) || (u && r.unit !== u) || (t && r.type !== t)) continue;
     if (words.every(w => r.hay.includes(w))) { exact.push(r); continue; }
     const close = words.every(w => {
       if (r.hay.includes(w)) return true;
@@ -267,7 +301,7 @@ function card(r) {
   const number = (r.std ? r.std + '-' : '') + r.phone;
   const c = el('div', 'card'), info = el('div', 'info');
   info.append(el('strong', '', r.title),
-              el('div', 'sub', r.district + ' · ' + r.type),
+              el('div', 'sub', r.district + ' · ' + r.unit + ' · ' + r.type),
               el('div', '', number));
   const copy = el('button', 'copy', 'Copy');
   copy.onclick = async () => {
@@ -284,9 +318,24 @@ function card(r) {
 
 function render() {
   if (!records.length) return;
+  const typed = $('q').value.trim();
+  const terms = [typed && '"' + typed + '"', district, $('unit').value, $('type').value].filter(Boolean);
+  const active = terms.length > 0;
   const { all, similar } = search();
-  $('status').textContent = all.length + ' of ' + records.length + ' numbers' +
-    (similar ? ' (' + similar + ' with similar spelling, listed last)' : '');
+
+  $('main').classList.toggle('searching', active);
+  $('clear').hidden = !active;
+  $('bar').className = 'bar' + (!active ? '' : all.length ? ' done' : ' none');
+  if (!active) {
+    $('status').textContent = records.length + ' numbers in the directory';
+  } else if (!all.length) {
+    $('status').textContent = 'Search complete: no results for ' + terms.join(', ');
+  } else {
+    $('status').textContent = '✓ Search complete: ' + all.length +
+      (all.length === 1 ? ' result for ' : ' results for ') + terms.join(', ') +
+      (similar ? ' (' + similar + ' with similar spelling, listed last)' : '');
+  }
+
   $('list').replaceChildren(...all.slice(0, shown).map(card));
   if (all.length > shown) {
     const more = el('button', 'more', 'Show more');
@@ -294,84 +343,108 @@ function render() {
     $('list').append(more);
   }
 }
-function resetAndRender() { shown = PAGE; render(); highlight(); }
+
+// Runs a search, brings the results into view and flashes the bar
+function runSearch() {
+  clearTimeout(timer);
+  shown = PAGE;
+  render();
+  paintMap();
+  if (!records.length) return;
+  window.scrollTo({ top: 0 });
+  if (!$('clear').hidden) {
+    void $('bar').offsetWidth;      // restarts the animation
+    $('bar').classList.add('flash');
+  }
+}
+
+function searchSoon() {
+  clearTimeout(timer);
+  if (records.length) {
+    $('bar').className = 'bar';
+    $('status').textContent = 'Searching…';
+  }
+  timer = setTimeout(runSearch, 300);
+}
 
 /* ---------- Map ---------- */
-function showIndia() { if (map) map.fitBounds([[6.5, 68], [35.7, 97.5]]); }
-function showDistricts() {
-  const points = Object.values(markers).map(m => m.getLatLng());
-  if (map && points.length) map.fitBounds(points, { padding: [20, 20] });
-}
-
 async function startMap() {
   try {
-    await loadScript(LEAFLET_URL);
-  } catch {
-    $('map').hidden = true;
-    document.querySelector('.mapbar').hidden = true;
-    $('mapNote').textContent = 'The map needs an internet connection.';
-    return;
+    const [, res] = await Promise.all([loadScript(LEAFLET_URL), fetch(UP_MAP_URL)]);
+    if (!res.ok) throw new Error('Map file error ' + res.status);
+    shapes = await res.json();
+    map = L.map('map', { zoomSnap: 0.25, maxZoom: 11, maxBoundsViscosity: 1 });
+    map.attributionControl.addAttribution(
+      '<a href="https://github.com/udit-001/india-maps-data">District boundaries</a>');
+    home = L.geoJSON(shapes).getBounds();
+    map.fitBounds(home);
+    map.setMinZoom(map.getZoom() - 0.5);
+    map.setMaxBounds(home.pad(0.15));
+    const labels = () => $('map').classList.toggle('far', map.getZoom() < 7.5);
+    map.on('zoomend', labels);
+    labels();
+    drawMap();
+  } catch (err) {
+    console.warn(err);
+    $('mapBox').hidden = true;
+    $('mapToggle').hidden = true;
+    $('mapNote').textContent = 'The map could not be loaded. Search still works.';
   }
-  map = L.map('map');
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 18,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-  }).addTo(map);
-  const labels = () => $('map').classList.toggle('far', map.getZoom() < 8);
-  map.on('zoomend', labels);
-  showIndia();
-  labels();
-  layer = L.layerGroup().addTo(map);
-  drawMarkers();
-  highlight();
 }
 
-function drawMarkers() {
-  if (!map || !records.length) return;
-  layer.clearLayers();
-  markers = {};
-  const groups = {};
+function drawMap() {
+  if (!map || !shapes || !records.length) return;
+  if (layer) layer.remove();
+  const groups = {}, drawn = new Set();
   for (const r of records) {
-    const g = groups[r.district] = groups[r.district] || { count: 0, std: {} };
-    g.count++;
-    if (r.std) g.std[r.std] = (g.std[r.std] || 0) + 1;
+    const g = groups[r.district] = groups[r.district] || {};
+    if (r.std) g[r.std] = (g[r.std] || 0) + 1;
   }
-  const missing = [];
-  for (const [name, g] of Object.entries(groups)) {
-    if (!PLACES[name]) { missing.push(name); continue; }
-    const std = Object.keys(g.std).sort((a, b) => g.std[b] - g.std[a])[0];
-    markers[name] = L.circleMarker(PLACES[name], { radius: 8, weight: 2, fillOpacity: .8 })
-      .bindTooltip(el('span', '', name + (std ? ' · ' + std : '')),
-                   { permanent: true, direction: 'top', offset: [0, -6], className: 'place' })
-      .on('click', () => {
-        $('district').value = name;
+  layer = L.geoJSON(shapes, {
+    onEachFeature: (f, shape) => {
+      const label = String(f.properties.district || '');
+      const name = districtName(label, '');
+      shape.district = name;
+      shape.hasData = !!groups[name];
+      drawn.add(name);
+      const stds = groups[name] || {};
+      const std = Object.keys(stds).sort((a, b) => stds[b] - stds[a])[0];
+      shape.bindTooltip(el('span', '', label + (std ? ' · ' + std : '')),
+        { permanent: true, direction: 'center', className: 'place' });
+      if (shape.hasData) shape.on('click', () => {
+        // Tapping the selected district again removes the filter
+        district = district === name ? '' : name;
         $('q').value = '';
-        resetAndRender();
-        $('status').scrollIntoView({ behavior: 'smooth' });
-      })
-      .addTo(layer);
-  }
-  $('mapNote').textContent = 'Zoom in to see names and main STD codes. Tap a dot to list its numbers.' +
-    (missing.length ? ' Not on the map: ' + missing.sort().join(', ') + '.' : '');
+        runSearch();
+      });
+    }
+  }).addTo(map);
+  paintMap();
+  const missing = Object.keys(groups).filter(n => !drawn.has(n)).sort();
+  $('mapNote').textContent = 'Map: tap a district to list its numbers. Zoom in to see names and main STD codes.' +
+    (missing.length ? ' Not on the map: ' + missing.join(', ') + '.' : '');
 }
 
-function highlight() {
-  const chosen = $('district').value;
-  for (const [name, m] of Object.entries(markers)) {
-    const color = name === chosen ? '#d62828' : '#1d5f9e';
-    m.setStyle({ color, fillColor: color });
-  }
+function paintMap() {
+  if (!layer) return;
+  layer.eachLayer(s => s.setStyle({
+    color: '#fff', weight: 1, fillOpacity: 1,
+    fillColor: district && s.district === district ? '#1d3557' : s.hasData ? '#7fa8d1' : '#cddbea'
+  }));
 }
 
 /* ---------- Controls and start ---------- */
-$('q').oninput = $('type').onchange = resetAndRender;
-$('district').onchange = () => {
-  resetAndRender();
-  const m = markers[$('district').value];
-  if (m && !$('mapBox').hidden) map.setView(m.getLatLng(), 9);
+$('q').oninput = searchSoon;
+$('q').onkeydown = e => {
+  if (e.key === 'Enter') { $('q').blur(); runSearch(); }
 };
-$('zoomData').onclick = showDistricts;
-$('zoomIndia').onclick = showIndia;
+$('unit').onchange = $('type').onchange = runSearch;
+$('clear').onclick = () => {
+  $('q').value = $('unit').value = $('type').value = district = '';
+  runSearch();
+  if (map) map.fitBounds(home);
+};
+$('resetMap').onclick = () => { if (map) map.fitBounds(home); };
 $('mapToggle').onclick = () => {
   const hide = !$('mapBox').hidden;
   $('mapBox').hidden = hide;
@@ -381,10 +454,9 @@ $('mapToggle').onclick = () => {
 
 let saved = null;
 try {
-  localStorage.removeItem('directory-v1');
+  ['directory-v2', 'directory-v3'].forEach(k => localStorage.removeItem(k));
   saved = JSON.parse(localStorage.getItem(KEY));
 } catch {}
-$('district').replaceChildren(new Option('All districts', ''));
 if (saved && saved.list) setRecords(saved.list);
 startMap();
 refresh(saved).catch(err => {
