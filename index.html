@@ -541,4 +541,51 @@ function drawMap() {
   paintMap();
   const missing = [...withData].filter(n => !drawn.has(n)).sort();
   $('mapNote').textContent = 'Map: tap a district to list its numbers. Zoom in to see district names.' +
-    (missing.length
+    (missing.length ? ' In the directory but not on the map: ' + missing.join(', ') + '.' : '');
+}
+
+function paintMap() {
+  if (!layer) return;
+  layer.eachLayer(s => s.setStyle({
+    color: '#fff', weight: 1, fillOpacity: 1,
+    fillColor: district && s.district === district ? '#16294a' : s.hasData ? '#7fa8d1' : '#cddbea'
+  }));
+}
+
+/* ---------- Controls and start ---------- */
+$('q').oninput = searchSoon;
+$('q').onkeydown = e => {
+  if (e.key === 'Enter') { $('q').blur(); runSearch(); }
+};
+$('unit').onchange = runSearch;
+$('clear').onclick = () => {
+  $('q').value = $('unit').value = district = '';
+  runSearch();
+  if (map) map.fitBounds(home);
+};
+$('resetMap').onclick = () => { if (map) map.fitBounds(home); };
+$('mapToggle').onclick = () => {
+  const hide = !$('mapBox').hidden;
+  $('mapBox').hidden = hide;
+  $('mapToggle').textContent = hide ? 'Show map' : 'Hide map';
+  if (!hide && map) map.invalidateSize();
+};
+
+let saved = null;
+try {
+  ['directory-v2', 'directory-v3', 'directory-v4', 'directory-v5'].forEach(k => localStorage.removeItem(k));
+  saved = JSON.parse(localStorage.getItem(KEY));
+} catch {}
+if (saved && saved.list) setRecords(saved.list);
+startMap();
+refresh(saved).catch(err => {
+  if (!records.length) $('status').textContent = 'Could not load the directory: ' + err.message;
+  else console.warn('Using the saved copy:', err);
+});
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js');
+}
+</script>
+</body>
+</html>
